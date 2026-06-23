@@ -1,0 +1,1351 @@
+//@version=6
+strategy(
+    title = "智慧資金引擎 Strategy [WillyAlgoTrader] - SME + POI + RSI + KDJ",
+    shorttitle = "SME_POI_RSI_KDJ",
+    overlay = true,
+    max_lines_count = 500,
+    max_labels_count = 500,
+    max_boxes_count = 500,
+    max_bars_back = 5000,
+    pyramiding = 0,
+    process_orders_on_close = true)
+
+// ══════════════════════════════════════
+// CONSTANTS
+// ══════════════════════════════════════
+GRP_MAIN    = "⚙️ 主要設定"
+GRP_STRUCT  = "📐 結構"
+GRP_OB      = "🧱 訂單區塊"
+GRP_FVG     = "📊 公允價值缺口"
+GRP_IFVG    = "🔄 反轉 FVG"
+GRP_FIB     = "📐 費波那契"
+GRP_VISUAL  = "🎨 視覺"
+GRP_DASH    = "📊 儀表板"
+GRP_ALERT   = "🔔 警示"
+GRP_COLORS  = "🎨 顏色"
+GRP_ADV     = "🔧 進階"
+GRP_RSI     = "🧠 RSI 過濾"
+GRP_KDJ     = "📈 KDJ 觸發"
+GRP_RISK    = "🧯 風控"
+GRP_STATE   = "⏳ 狀態機"
+GRP_WINRATE = "🏆 勝率優化"
+
+INDICATOR_VERSION = "v3.1.0"
+
+BULL = 1
+BEAR = -1
+NONE = 0
+
+STATE_IDLE = 0
+STATE_POI_LOCKED = 1
+STATE_ARMED = 2
+STATE_RSI_CONFIRMED = 3
+
+// ══════════════════════════════════════
+// INPUTS
+// ══════════════════════════════════════
+swingLenInput = input.int(10, "波段結構長度", minval = 3, maxval = 50, group = GRP_MAIN)
+internalLenInput = input.int(5, "內部結構長度", minval = 2, maxval = 20, group = GRP_MAIN)
+
+showSwingStructInput = input.bool(true, "顯示波段結構", group = GRP_STRUCT)
+showInternalStructInput = input.bool(true, "顯示內部結構", group = GRP_STRUCT)
+showSwingLabelsInput = input.bool(true, "顯示 HH/HL/LH/LL", group = GRP_STRUCT)
+showStrongWeakInput = input.bool(true, "顯示強/弱高低點", group = GRP_STRUCT)
+
+showObInput = input.bool(true, "顯示訂單區塊", group = GRP_OB)
+obMaxInput = input.int(5, "最多顯示 OB 數量", minval = 1, maxval = 15, group = GRP_OB)
+obMitigationInput = input.string(
+    defval = "Wick",
+    title = "OB 失效判定",
+    options = ["Close", "Wick"],
+    group = GRP_OB
+)
+showObGradeInput = input.bool(true, "顯示 OB 等級", group = GRP_OB)
+showObMidlineInput = input.bool(true, "顯示 OB 中線", group = GRP_OB)
+
+showFvgInput = input.bool(true, "顯示 FVG", group = GRP_FVG)
+fvgFilterInput = input.bool(true, "過濾過小 FVG", group = GRP_FVG)
+fvgMaxInput = input.int(5, "最多顯示 FVG 數量", minval = 1, maxval = 15, group = GRP_FVG)
+showFvgMidlineInput = input.bool(true, "顯示 FVG 中線", group = GRP_FVG)
+
+showIfvgInput = input.bool(false, "顯示反轉 FVG", group = GRP_IFVG)
+ifvgMaxInput = input.int(5, "最多顯示 IFVG 數量", minval = 1, maxval = 15, group = GRP_IFVG)
+ifvgBullColorInput = input.color(color.new(#2962FF, 70), "多頭 IFVG 邊框", group = GRP_IFVG)
+ifvgBearColorInput = input.color(color.new(#FF6D00, 70), "空頭 IFVG 邊框", group = GRP_IFVG)
+
+showFibInput = input.bool(true, "顯示費波那契", group = GRP_FIB)
+showFibOTEInput = input.bool(true, "高亮 OTE", group = GRP_FIB)
+fibColorInput = input.color(color.new(#FFD600, 95), "OTE 顏色", group = GRP_FIB)
+
+themeInput = input.string(
+    defval = "Auto",
+    title = "主題",
+    options = ["Auto", "Dark", "Light"],
+    group = GRP_VISUAL
+)
+showWatermarkInput = input.bool(true, "顯示浮水印", group = GRP_VISUAL)
+showBgInput = input.bool(false, "顯示背景趨勢色", group = GRP_VISUAL)
+showTradeMarks = input.bool(true, "顯示策略狀態/進場標記", group = GRP_VISUAL)
+
+showDashInput = input.bool(true, "顯示儀表板", group = GRP_DASH)
+dashPosStr = input.string(
+    defval = "Top Right",
+    title = "儀表板位置",
+    options = ["Top Left", "Top Right", "Bottom Left", "Bottom Right"],
+    group = GRP_DASH
+)
+
+bullColorInput = input.color(#1B5E20, "多頭色", group = GRP_COLORS)
+bearColorInput = input.color(#FF5252, "空頭色", group = GRP_COLORS)
+obBullColorInput = input.color(color.new(#1B5E20, 95), "多頭 OB", group = GRP_COLORS)
+obBearColorInput = input.color(color.new(#FF5252, 95), "空頭 OB", group = GRP_COLORS)
+fvgBullColorInput = input.color(color.new(#2962FF, 95), "多頭 FVG", group = GRP_COLORS)
+fvgBearColorInput = input.color(color.new(#FF6D00, 95), "空頭 FVG", group = GRP_COLORS)
+
+webhookInput = input.bool(false, "Webhook JSON", group = GRP_ALERT)
+
+htfInput = input.timeframe("", "高週期趨勢濾網", group = GRP_ADV)
+requireHTFAlign = input.bool(false, "要求高週期同向", group = GRP_ADV)
+volConfirmInput = input.bool(false, "量能確認", group = GRP_ADV)
+volSpikeMult = input.float(1.5, "量能倍數門檻", minval = 1.0, step = 0.1, group = GRP_ADV)
+
+dispBodyMult = input.float(1.5, "Displacement 實體倍數", minval = 1.0, step = 0.1, group = GRP_ADV)
+dispRangeATR = input.float(1.2, "Displacement ATR 倍數", minval = 0.5, step = 0.1, group = GRP_ADV)
+
+rsi_enable = input.bool(true, "啟用 RSI", group = GRP_RSI)
+rsi_len = input.int(14, "RSI 期間", minval = 2, group = GRP_RSI)
+rsi_oversold = input.int(30, "超賣", minval = 1, maxval = 50, group = GRP_RSI)
+rsi_overbought = input.int(70, "超買", minval = 50, maxval = 99, group = GRP_RSI)
+rsi_showMarks = input.bool(true, "顯示 RSI 超買/超賣/背離", group = GRP_RSI)
+rsi_div_left = input.int(5, "背離 Pivot Left", minval = 1, group = GRP_RSI)
+rsi_div_right = input.int(5, "背離 Pivot Right", minval = 1, group = GRP_RSI)
+
+lenRSV = input.int(9, "KDJ RSV", minval = 2, group = GRP_KDJ)
+smoothK = input.int(3, "K 平滑", minval = 1, group = GRP_KDJ)
+smoothD = input.int(3, "D 平滑", minval = 1, group = GRP_KDJ)
+kdjLongLevel = input.int(30, "做多低位區上限", minval = 1, maxval = 50, group = GRP_KDJ)
+kdjShortLevel = input.int(70, "做空高位區下限", minval = 50, maxval = 99, group = GRP_KDJ)
+jSlopeMin = input.float(0.0, "J 線最小拐頭斜率", step = 0.1, group = GRP_KDJ)
+showKdjCross = input.bool(true, "顯示 KDJ 金叉/死叉", group = GRP_KDJ)
+
+qtyFixed = input.float(1.0, "下單數量", minval = 0.000001, step = 0.001, group = GRP_RISK)
+slBufferATR = input.float(0.10, "停損 ATR 緩衝", minval = 0.0, step = 0.01, group = GRP_RISK)
+useTimeStop = input.bool(true, "啟用時間停損", group = GRP_RISK)
+maxHoldMin = input.int(60, "最長持倉（分鐘）", minval = 1, group = GRP_RISK)
+useTP1 = input.bool(true, "啟用 TP1", group = GRP_RISK)
+useTP2 = input.bool(true, "啟用 TP2", group = GRP_RISK)
+fallbackRR1 = input.float(1.0, "TP1 備援 RR", minval = 0.1, step = 0.1, group = GRP_RISK)
+fallbackRR2 = input.float(3.0, "TP2 備援 RR", minval = 0.2, step = 0.1, group = GRP_RISK)
+requirePriceStillNearPOI = input.bool(true, "KDJ 觸發時仍需接近 POI", group = GRP_RISK)
+poiNearATR = input.float(0.50, "POI 附近 ATR 倍數", minval = 0.1, step = 0.1, group = GRP_RISK)
+
+// ── 勝率優化模組 ───────────────────────
+// 核心：TP1 先落袋大部分倉位，命中後將剩餘倉位停損移到保本。
+// 只要 TP1 被觸及，整筆交易最差就是「賺一半 + 剩下打平」= 淨勝場。
+// 這是「正當地」提高勝率而不破壞賺賠比的標準做法。
+tp1QtyPercent = input.int(70, "TP1 落袋比例 (%)", minval = 10, maxval = 100, group = GRP_WINRATE,
+     tooltip = "TP1 命中時平掉的倉位比例。設高（如 70%）可提高單筆勝率與保本機率。")
+useBreakeven = input.bool(true, "TP1 後移動停損到保本", group = GRP_WINRATE,
+     tooltip = "TP1 命中後，把剩餘倉位的停損移到進場價附近，使該筆交易幾乎不可能由勝轉敗。")
+beBufferATR = input.float(0.05, "保本緩衝 ATR (鎖小利)", minval = 0.0, step = 0.01, group = GRP_WINRATE,
+     tooltip = "保本價的小緩衝，往獲利方向偏移以覆蓋手續費並鎖住微利。")
+
+setupExpireBars = input.int(50, "POI 鎖定最長有效 bars", minval = 1, maxval = 500, group = GRP_STATE)
+armedExpireBars = input.int(30, "Armed 最長等待 bars", minval = 1, maxval = 300, group = GRP_STATE)
+confirmedExpireBars = input.int(15, "RSI Confirmed 最長等待 bars", minval = 1, maxval = 100, group = GRP_STATE)
+requireSweep = input.bool(true, "要求 Liquidity Sweep", group = GRP_STATE)
+
+// ══════════════════════════════════════
+// THEME
+// ══════════════════════════════════════
+isDark = switch themeInput
+    "Dark"  => true
+    "Light" => false
+    => color.r(chart.bg_color) < 128
+
+TEXT_COLOR    = isDark ? #E0E0E0 : #1A1A1A
+TEXT_MUTED    = isDark ? color.new(#9E9E9E, 0) : color.new(#757575, 0)
+TABLE_BG      = isDark ? color.new(#131722, 5) : color.new(#FFFFFF, 5)
+TABLE_BORDER  = isDark ? color.new(#2A2E39, 0) : color.new(#D0D0D0, 0)
+TABLE_ROW_ALT = isDark ? color.new(#1C2030, 0) : color.new(#F0F4F8, 0)
+HEADER_BG     = color.new(#2962FF, 0)
+HEADER_TEXT   = #FFFFFF
+WM_COLOR      = isDark ? color.new(#FFFFFF, 80) : color.new(#000000, 80)
+
+BULL_BG = color.new(bullColorInput, 92)
+BEAR_BG = color.new(bearColorInput, 92)
+
+// ══════════════════════════════════════
+// HELPER FUNCTIONS
+// ══════════════════════════════════════
+pivotHi(int leftBars, int rightBars) =>
+    ta.pivothigh(high, leftBars, rightBars)
+
+pivotLo(int leftBars, int rightBars) =>
+    ta.pivotlow(low, leftBars, rightBars)
+
+getDashPos(string pos) =>
+    switch pos
+        "Top Left"     => position.top_left
+        "Top Right"    => position.top_right
+        "Bottom Left"  => position.bottom_left
+        "Bottom Right" => position.bottom_right
+        => position.top_right
+
+inZone(float top, float bot) =>
+    not na(top) and not na(bot) and high >= bot and low <= top
+
+nearZone(float top, float bot, float tol) =>
+    not na(top) and not na(bot) and close <= top + tol and close >= bot - tol
+
+bodySize(int i) =>
+    math.abs(close[i] - open[i])
+
+barRange(int i) =>
+    high[i] - low[i]
+
+isBullDisp(int i, float avgBody, float atr) =>
+    close[i] > open[i] and (bodySize(i) >= avgBody * dispBodyMult or barRange(i) >= atr * dispRangeATR)
+
+isBearDisp(int i, float avgBody, float atr) =>
+    close[i] < open[i] and (bodySize(i) >= avgBody * dispBodyMult or barRange(i) >= atr * dispRangeATR)
+
+scorePoi(bool hasDisp, bool isUntested, bool inValueZone, bool hasSweep) =>
+    (hasDisp ? 4 : 0) + (isUntested ? 2 : 0) + (inValueZone ? 2 : 0) + (hasSweep ? 2 : 0)
+
+// ══════════════════════════════════════
+// BASE
+// ══════════════════════════════════════
+int WARMUP_BARS = math.max(swingLenInput * 3, 50)
+bool isWarmedUp = bar_index >= WARMUP_BARS
+
+float atrVal = nz(ta.atr(14), high - low)
+float avgBody = ta.sma(math.abs(close - open), 20)
+float volSma = ta.sma(volume, 20)
+bool hasVolume = nz(volume, 0) > 0
+bool volSpike = hasVolume ? volume > nz(volSma, volume) * volSpikeMult : false
+bool volConfirmOk = not volConfirmInput or not hasVolume or volSpike
+
+float htfMa = htfInput != "" ? request.security(syminfo.tickerid, htfInput, ta.ema(close, 50)[1], barmerge.gaps_off, barmerge.lookahead_on) : na
+bool htfBull = na(htfMa) ? true : close > htfMa
+bool htfBear = na(htfMa) ? true : close < htfMa
+
+// ══════════════════════════════════════
+// SWING STRUCTURE
+// ══════════════════════════════════════
+float swPivotHigh = pivotHi(swingLenInput, swingLenInput)
+float swPivotLow = pivotLo(swingLenInput, swingLenInput)
+
+var float swHighLevel = na
+var float swLowLevel = na
+var float swPrevHigh = na
+var float swPrevLow = na
+var int swHighBar = na
+var int swLowBar = na
+var int swTrend = NONE
+var bool swHighBroken = false
+var bool swLowBroken = false
+
+var float trailHigh = na
+var float trailLow = na
+var int trailHighBar = na
+var int trailLowBar = na
+
+float labelOffset = atrVal * 0.30
+
+if not na(swPivotHigh)
+    swPrevHigh := swHighLevel
+    swHighLevel := swPivotHigh
+    swHighBar := bar_index - swingLenInput
+    swHighBroken := false
+    if showSwingLabelsInput and isWarmedUp
+        string lblH = swHighLevel > nz(swPrevHigh, swHighLevel) ? "HH" : "LH"
+        label.new(swHighBar, swHighLevel + labelOffset, lblH, color = color(na), textcolor = bearColorInput, style = label.style_label_down, size = size.small)
+
+if not na(swPivotLow)
+    swPrevLow := swLowLevel
+    swLowLevel := swPivotLow
+    swLowBar := bar_index - swingLenInput
+    swLowBroken := false
+    if showSwingLabelsInput and isWarmedUp
+        string lblL = swLowLevel < nz(swPrevLow, swLowLevel) ? "LL" : "HL"
+        label.new(swLowBar, swLowLevel - labelOffset, lblL, color = color(na), textcolor = bullColorInput, style = label.style_label_up, size = size.small)
+
+bool swBullBreak = not na(swHighLevel) and not swHighBroken and close > swHighLevel and barstate.isconfirmed and isWarmedUp
+bool swBearBreak = not na(swLowLevel) and not swLowBroken and close < swLowLevel and barstate.isconfirmed and isWarmedUp
+
+var string swBullType = ""
+var string swBearType = ""
+
+if swBullBreak
+    swHighBroken := true
+    swBullType := swTrend == BEAR ? "CHoCH" : "BOS"
+    swTrend := BULL
+    trailLow := swLowLevel
+    trailLowBar := swLowBar
+
+if swBearBreak
+    swLowBroken := true
+    swBearType := swTrend == BULL ? "CHoCH" : "BOS"
+    swTrend := BEAR
+    trailHigh := swHighLevel
+    trailHighBar := swHighBar
+
+if swTrend == BULL
+    if na(trailHigh) or high > trailHigh
+        trailHigh := high
+        trailHighBar := bar_index
+
+if swTrend == BEAR
+    if na(trailLow) or low < trailLow
+        trailLow := low
+        trailLowBar := bar_index
+
+if swBullBreak and showSwingStructInput
+    line.new(swHighBar, swHighLevel, bar_index, swHighLevel, color = bullColorInput, width = 2, style = line.style_solid)
+    label.new(math.round((swHighBar + bar_index) / 2), swHighLevel, swBullType, color = color(na), textcolor = bullColorInput, style = label.style_label_down, size = size.small)
+
+if swBearBreak and showSwingStructInput
+    line.new(swLowBar, swLowLevel, bar_index, swLowLevel, color = bearColorInput, width = 2, style = line.style_solid)
+    label.new(math.round((swLowBar + bar_index) / 2), swLowLevel, swBearType, color = color(na), textcolor = bearColorInput, style = label.style_label_up, size = size.small)
+
+var int lastSwingBreakDir = NONE
+var string lastSwingBreakType = ""
+var int lastSwingBreakBar = na
+
+if swBullBreak
+    lastSwingBreakDir := BULL
+    lastSwingBreakType := swBullType
+    lastSwingBreakBar := bar_index
+
+if swBearBreak
+    lastSwingBreakDir := BEAR
+    lastSwingBreakType := swBearType
+    lastSwingBreakBar := bar_index
+
+// ══════════════════════════════════════
+// INTERNAL STRUCTURE
+// ══════════════════════════════════════
+float intPivotHigh = pivotHi(internalLenInput, internalLenInput)
+float intPivotLow = pivotLo(internalLenInput, internalLenInput)
+
+var float intHighLevel = na
+var float intLowLevel = na
+var int intHighBar = na
+var int intLowBar = na
+var int intTrend = NONE
+var bool intHighBroken = false
+var bool intLowBroken = false
+
+if not na(intPivotHigh)
+    intHighLevel := intPivotHigh
+    intHighBar := bar_index - internalLenInput
+    intHighBroken := false
+
+if not na(intPivotLow)
+    intLowLevel := intPivotLow
+    intLowBar := bar_index - internalLenInput
+    intLowBroken := false
+
+bool intBullBreak = not na(intHighLevel) and not intHighBroken and close > intHighLevel and barstate.isconfirmed and isWarmedUp
+bool intBearBreak = not na(intLowLevel) and not intLowBroken and close < intLowLevel and barstate.isconfirmed and isWarmedUp
+
+var string intBullType = ""
+var string intBearType = ""
+
+if intBullBreak
+    intHighBroken := true
+    intBullType := intTrend == BEAR ? "CHoCH" : "BOS"
+    intTrend := BULL
+
+if intBearBreak
+    intLowBroken := true
+    intBearType := intTrend == BULL ? "CHoCH" : "BOS"
+    intTrend := BEAR
+
+if intBullBreak and showInternalStructInput and intHighLevel != swHighLevel
+    line.new(intHighBar, intHighLevel, bar_index, intHighLevel, color = bullColorInput, width = 1, style = line.style_dashed)
+    label.new(math.round((intHighBar + bar_index) / 2), intHighLevel, intBullType, color = color(na), textcolor = color.new(bullColorInput, 30), style = label.style_label_down, size = size.small)
+
+if intBearBreak and showInternalStructInput and intLowLevel != swLowLevel
+    line.new(intLowBar, intLowLevel, bar_index, intLowLevel, color = bearColorInput, width = 1, style = line.style_dashed)
+    label.new(math.round((intLowBar + bar_index) / 2), intLowLevel, intBearType, color = color(na), textcolor = color.new(bearColorInput, 30), style = label.style_label_up, size = size.small)
+
+// ══════════════════════════════════════
+// ORDER BLOCKS
+// ══════════════════════════════════════
+var array<float>  obTop = array.new<float>()
+var array<float>  obBottom = array.new<float>()
+var array<int>    obBarIdx = array.new<int>()
+var array<int>    obBias = array.new<int>()
+var array<string> obGrade = array.new<string>()
+var array<box>    obBoxes = array.new<box>()
+var array<line>   obMidlines = array.new<line>()
+var array<label>  obLabels = array.new<label>()
+var array<label>  obSideLabels = array.new<label>()
+
+findBullishOB(int fromBar, int toBar, float avgB, float atr) =>
+    float obHi = na
+    float obLo = na
+    int obBr = na
+    bool hasDisp = false
+    if fromBar > 0 and toBar > 0 and fromBar <= toBar
+        int lookback = math.min(toBar - fromBar, 30)
+        for i = 1 to lookback
+            if bar_index - i >= 1 and close[i] < open[i]
+                bool disp = isBullDisp(i - 1, avgB, atr) or isBullDisp(math.max(i - 2, 0), avgB, atr)
+                if disp
+                    obHi := high[i]
+                    obLo := low[i]
+                    obBr := bar_index - i
+                    hasDisp := true
+                    break
+    [obHi, obLo, obBr, hasDisp]
+
+findBearishOB(int fromBar, int toBar, float avgB, float atr) =>
+    float obHi = na
+    float obLo = na
+    int obBr = na
+    bool hasDisp = false
+    if fromBar > 0 and toBar > 0 and fromBar <= toBar
+        int lookback = math.min(toBar - fromBar, 30)
+        for i = 1 to lookback
+            if bar_index - i >= 1 and close[i] > open[i]
+                bool disp = isBearDisp(i - 1, avgB, atr) or isBearDisp(math.max(i - 2, 0), avgB, atr)
+                if disp
+                    obHi := high[i]
+                    obLo := low[i]
+                    obBr := bar_index - i
+                    hasDisp := true
+                    break
+    [obHi, obLo, obBr, hasDisp]
+
+var float newBullBreakOBTop = na
+var float newBullBreakOBBot = na
+var int   newBullBreakOBBar = na
+var bool  newBullBreakOBDisp = false
+
+var float newBearBreakOBTop = na
+var float newBearBreakOBBot = na
+var int   newBearBreakOBBar = na
+var bool  newBearBreakOBDisp = false
+
+if swBullBreak and showObInput
+    [oH, oL, oB, oDisp] = findBullishOB(nz(swLowBar, bar_index - 10), bar_index, avgBody, atrVal)
+    newBullBreakOBTop := oH
+    newBullBreakOBBot := oL
+    newBullBreakOBBar := oB
+    newBullBreakOBDisp := oDisp
+    if not na(oH)
+        string grade = oDisp ? (volSpike ? "A" : "B") : "C"
+        obTop.unshift(oH)
+        obBottom.unshift(oL)
+        obBarIdx.unshift(oB)
+        obBias.unshift(BULL)
+        obGrade.unshift(grade)
+
+        box newBox = box.new(oB, oH, bar_index, oL, bgcolor = obBullColorInput, border_color = color.new(bullColorInput, 60), border_width = 1, border_style = line.style_dotted)
+        obBoxes.unshift(newBox)
+
+        float mid = math.avg(oH, oL)
+        line newMid = line.new(oB, mid, bar_index, mid, color = color.new(bullColorInput, 50), style = line.style_dotted, width = 1)
+        obMidlines.unshift(newMid)
+
+        label gradeLbl = na
+        if showObGradeInput
+            gradeLbl := label.new(oB, oH, grade, color = color(na), textcolor = bullColorInput, style = label.style_label_down, size = size.small, tooltip = "多頭 OB | 等級: " + grade)
+        obLabels.unshift(gradeLbl)
+
+        label sideLbl = label.new(bar_index + 2, mid, "OB", color = color(na), textcolor = color.new(bullColorInput, 30), style = label.style_label_left, size = size.small)
+        obSideLabels.unshift(sideLbl)
+else
+    newBullBreakOBTop := na
+    newBullBreakOBBot := na
+    newBullBreakOBBar := na
+    newBullBreakOBDisp := false
+
+if swBearBreak and showObInput
+    [oH2, oL2, oB2, oDisp2] = findBearishOB(nz(swHighBar, bar_index - 10), bar_index, avgBody, atrVal)
+    newBearBreakOBTop := oH2
+    newBearBreakOBBot := oL2
+    newBearBreakOBBar := oB2
+    newBearBreakOBDisp := oDisp2
+    if not na(oH2)
+        string grade2 = oDisp2 ? (volSpike ? "A" : "B") : "C"
+        obTop.unshift(oH2)
+        obBottom.unshift(oL2)
+        obBarIdx.unshift(oB2)
+        obBias.unshift(BEAR)
+        obGrade.unshift(grade2)
+
+        box newBox2 = box.new(oB2, oH2, bar_index, oL2, bgcolor = obBearColorInput, border_color = color.new(bearColorInput, 60), border_width = 1, border_style = line.style_dotted)
+        obBoxes.unshift(newBox2)
+
+        float mid2 = math.avg(oH2, oL2)
+        line newMid2 = line.new(oB2, mid2, bar_index, mid2, color = color.new(bearColorInput, 50), style = line.style_dotted, width = 1)
+        obMidlines.unshift(newMid2)
+
+        label gradeLbl2 = na
+        if showObGradeInput
+            gradeLbl2 := label.new(oB2, oH2, grade2, color = color(na), textcolor = bearColorInput, style = label.style_label_down, size = size.small, tooltip = "空頭 OB | 等級: " + grade2)
+        obLabels.unshift(gradeLbl2)
+
+        label sideLbl2 = label.new(bar_index + 2, mid2, "OB", color = color(na), textcolor = color.new(bearColorInput, 30), style = label.style_label_left, size = size.small)
+        obSideLabels.unshift(sideLbl2)
+else
+    newBearBreakOBTop := na
+    newBearBreakOBBot := na
+    newBearBreakOBBar := na
+    newBearBreakOBDisp := false
+
+if obTop.size() > 0
+    for i = obTop.size() - 1 to 0
+        bool mitigated = false
+        int bias = obBias.get(i)
+
+        if bias == BULL
+            float checkPrice = obMitigationInput == "Close" ? close : low
+            mitigated := checkPrice < obBottom.get(i)
+        else
+            float checkPrice = obMitigationInput == "Close" ? close : high
+            mitigated := checkPrice > obTop.get(i)
+
+        if mitigated
+            box.delete(obBoxes.get(i))
+            line.delete(obMidlines.get(i))
+            label lbl = obLabels.get(i)
+            if not na(lbl)
+                label.delete(lbl)
+            label sideLbl = obSideLabels.get(i)
+            if not na(sideLbl)
+                label.delete(sideLbl)
+            obTop.remove(i)
+            obBottom.remove(i)
+            obBarIdx.remove(i)
+            obBias.remove(i)
+            obGrade.remove(i)
+            obBoxes.remove(i)
+            obMidlines.remove(i)
+            obLabels.remove(i)
+            obSideLabels.remove(i)
+        else
+            box.set_right(obBoxes.get(i), bar_index)
+            line.set_x2(obMidlines.get(i), bar_index)
+            label sideLbl = obSideLabels.get(i)
+            if not na(sideLbl)
+                label.set_x(sideLbl, bar_index + 2)
+                label.set_y(sideLbl, math.avg(obTop.get(i), obBottom.get(i)))
+            line.set_color(obMidlines.get(i), showObMidlineInput ? color.new(bias == BULL ? bullColorInput : bearColorInput, 50) : color.new(color.black, 100))
+
+while obTop.size() > obMaxInput
+    int last = obTop.size() - 1
+    box.delete(obBoxes.get(last))
+    line.delete(obMidlines.get(last))
+    label lbl = obLabels.get(last)
+    if not na(lbl)
+        label.delete(lbl)
+    label sideLbl = obSideLabels.get(last)
+    if not na(sideLbl)
+        label.delete(sideLbl)
+    obTop.remove(last)
+    obBottom.remove(last)
+    obBarIdx.remove(last)
+    obBias.remove(last)
+    obGrade.remove(last)
+    obBoxes.remove(last)
+    obMidlines.remove(last)
+    obLabels.remove(last)
+    obSideLabels.remove(last)
+
+// ══════════════════════════════════════
+// FVG
+// ══════════════════════════════════════
+var array<float> fvgTop = array.new<float>()
+var array<float> fvgBottom = array.new<float>()
+var array<int>   fvgBias = array.new<int>()
+var array<box>   fvgBoxes = array.new<box>()
+var array<line>  fvgMidlines = array.new<line>()
+var array<label> fvgSideLabels = array.new<label>()
+
+bool rawBullFvg = low > high[2] and barstate.isconfirmed and isWarmedUp
+bool rawBearFvg = high < low[2] and barstate.isconfirmed and isWarmedUp
+
+float fvgMinSize = fvgFilterInput ? atrVal * 0.5 : 0.0
+bool bullFvg = rawBullFvg and (low - high[2]) > fvgMinSize and showFvgInput and (isBullDisp(0, avgBody, atrVal) or isBullDisp(1, avgBody, atrVal))
+bool bearFvg = rawBearFvg and (low[2] - high) > fvgMinSize and showFvgInput and (isBearDisp(0, avgBody, atrVal) or isBearDisp(1, avgBody, atrVal))
+
+var float newBullBreakFVGTop = na
+var float newBullBreakFVGBot = na
+var int   newBullBreakFVGBar = na
+var bool  newBullBreakFVGDisp = false
+
+var float newBearBreakFVGTop = na
+var float newBearBreakFVGBot = na
+var int   newBearBreakFVGBar = na
+var bool  newBearBreakFVGDisp = false
+
+if bullFvg
+    float top = low
+    float bot = high[2]
+
+    newBullBreakFVGTop := top
+    newBullBreakFVGBot := bot
+    newBullBreakFVGBar := bar_index - 1
+    newBullBreakFVGDisp := true
+
+    fvgTop.unshift(top)
+    fvgBottom.unshift(bot)
+    fvgBias.unshift(BULL)
+
+    box newBox = box.new(bar_index - 1, top, bar_index, bot, bgcolor = fvgBullColorInput, border_color = color.new(fvgBullColorInput, 50), border_width = 1, border_style = line.style_dotted)
+    fvgBoxes.unshift(newBox)
+
+    float mid = math.avg(top, bot)
+    line newMid = line.new(bar_index - 1, mid, bar_index, mid, color = color.new(#2962FF, 50), style = line.style_dotted, width = 1)
+    fvgMidlines.unshift(newMid)
+
+    label sideLbl = label.new(bar_index + 2, mid, "FVG", color = color(na), textcolor = color.new(#2962FF, 30), style = label.style_label_left, size = size.small)
+    fvgSideLabels.unshift(sideLbl)
+else
+    newBullBreakFVGTop := na
+    newBullBreakFVGBot := na
+    newBullBreakFVGBar := na
+    newBullBreakFVGDisp := false
+
+if bearFvg
+    float top2 = low[2]
+    float bot2 = high
+
+    newBearBreakFVGTop := top2
+    newBearBreakFVGBot := bot2
+    newBearBreakFVGBar := bar_index - 1
+    newBearBreakFVGDisp := true
+
+    fvgTop.unshift(top2)
+    fvgBottom.unshift(bot2)
+    fvgBias.unshift(BEAR)
+
+    box newBox2 = box.new(bar_index - 1, top2, bar_index, bot2, bgcolor = fvgBearColorInput, border_color = color.new(fvgBearColorInput, 50), border_width = 1, border_style = line.style_dotted)
+    fvgBoxes.unshift(newBox2)
+
+    float mid2 = math.avg(top2, bot2)
+    line newMid2 = line.new(bar_index - 1, mid2, bar_index, mid2, color = color.new(#FF6D00, 50), style = line.style_dotted, width = 1)
+    fvgMidlines.unshift(newMid2)
+
+    label sideLbl2 = label.new(bar_index + 2, mid2, "FVG", color = color(na), textcolor = color.new(#FF6D00, 30), style = label.style_label_left, size = size.small)
+    fvgSideLabels.unshift(sideLbl2)
+else
+    newBearBreakFVGTop := na
+    newBearBreakFVGBot := na
+    newBearBreakFVGBar := na
+    newBearBreakFVGDisp := false
+
+var array<float> ifvgQueueTop = array.new<float>()
+var array<float> ifvgQueueBot = array.new<float>()
+var array<int>   ifvgQueueBias = array.new<int>()
+
+if fvgTop.size() > 0
+    for i = fvgTop.size() - 1 to 0
+        float top = fvgTop.get(i)
+        float bot = fvgBottom.get(i)
+        int bias = fvgBias.get(i)
+        bool filled = bias == BULL ? low <= bot : high >= top
+
+        if filled
+            if showIfvgInput
+                ifvgQueueTop.push(top)
+                ifvgQueueBot.push(bot)
+                ifvgQueueBias.push(bias == BULL ? BEAR : BULL)
+
+            box.delete(fvgBoxes.get(i))
+            line.delete(fvgMidlines.get(i))
+            label sideLbl = fvgSideLabels.get(i)
+            if not na(sideLbl)
+                label.delete(sideLbl)
+
+            fvgTop.remove(i)
+            fvgBottom.remove(i)
+            fvgBias.remove(i)
+            fvgBoxes.remove(i)
+            fvgMidlines.remove(i)
+            fvgSideLabels.remove(i)
+        else
+            box.set_right(fvgBoxes.get(i), bar_index)
+            line.set_x2(fvgMidlines.get(i), bar_index)
+            label sideLbl = fvgSideLabels.get(i)
+            if not na(sideLbl)
+                label.set_x(sideLbl, bar_index + 2)
+                label.set_y(sideLbl, math.avg(top, bot))
+            line.set_color(fvgMidlines.get(i), showFvgMidlineInput ? color.new(bias == BULL ? #2962FF : #FF6D00, 50) : color.new(color.black, 100))
+
+while fvgTop.size() > fvgMaxInput
+    int last = fvgTop.size() - 1
+    box.delete(fvgBoxes.get(last))
+    line.delete(fvgMidlines.get(last))
+    label sideLbl = fvgSideLabels.get(last)
+    if not na(sideLbl)
+        label.delete(sideLbl)
+    fvgTop.remove(last)
+    fvgBottom.remove(last)
+    fvgBias.remove(last)
+    fvgBoxes.remove(last)
+    fvgMidlines.remove(last)
+    fvgSideLabels.remove(last)
+
+// ══════════════════════════════════════
+// IFVG
+// ══════════════════════════════════════
+var array<float> ifvgTop = array.new<float>()
+var array<float> ifvgBottom = array.new<float>()
+var array<int>   ifvgBias = array.new<int>()
+var array<int>   ifvgBarIdx = array.new<int>()
+var array<box>   ifvgBoxes = array.new<box>()
+var array<label> ifvgSideLabels = array.new<label>()
+
+if ifvgQueueTop.size() > 0 and showIfvgInput
+    for q = 0 to ifvgQueueTop.size() - 1
+        float iTop = ifvgQueueTop.get(q)
+        float iBot = ifvgQueueBot.get(q)
+        int iBias = ifvgQueueBias.get(q)
+        color borderClr = iBias == BULL ? ifvgBullColorInput : ifvgBearColorInput
+
+        ifvgTop.unshift(iTop)
+        ifvgBottom.unshift(iBot)
+        ifvgBias.unshift(iBias)
+        ifvgBarIdx.unshift(bar_index)
+
+        box newBox = box.new(bar_index, iTop, bar_index, iBot, bgcolor = color.new(color.black, 100), border_color = borderClr, border_width = 1, border_style = line.style_dashed)
+        ifvgBoxes.unshift(newBox)
+
+        float iMid = math.avg(iTop, iBot)
+        label sideLbl = label.new(bar_index + 2, iMid, "IFVG", color = color(na), textcolor = color.new(borderClr, 10), style = label.style_label_left, size = size.small)
+        ifvgSideLabels.unshift(sideLbl)
+
+    ifvgQueueTop.clear()
+    ifvgQueueBot.clear()
+    ifvgQueueBias.clear()
+
+if ifvgTop.size() > 0
+    for i = ifvgTop.size() - 1 to 0
+        float iTop = ifvgTop.get(i)
+        float iBot = ifvgBottom.get(i)
+        int iBias = ifvgBias.get(i)
+        bool mitigated = iBias == BULL ? close < iBot : close > iTop
+
+        if mitigated
+            box.delete(ifvgBoxes.get(i))
+            label sideLbl = ifvgSideLabels.get(i)
+            if not na(sideLbl)
+                label.delete(sideLbl)
+            ifvgTop.remove(i)
+            ifvgBottom.remove(i)
+            ifvgBias.remove(i)
+            ifvgBarIdx.remove(i)
+            ifvgBoxes.remove(i)
+            ifvgSideLabels.remove(i)
+        else
+            box.set_right(ifvgBoxes.get(i), bar_index)
+            label sideLbl = ifvgSideLabels.get(i)
+            if not na(sideLbl)
+                label.set_x(sideLbl, bar_index + 2)
+                label.set_y(sideLbl, math.avg(iTop, iBot))
+
+while ifvgTop.size() > ifvgMaxInput
+    int last = ifvgTop.size() - 1
+    box.delete(ifvgBoxes.get(last))
+    label sideLbl = ifvgSideLabels.get(last)
+    if not na(sideLbl)
+        label.delete(sideLbl)
+    ifvgTop.remove(last)
+    ifvgBottom.remove(last)
+    ifvgBias.remove(last)
+    ifvgBarIdx.remove(last)
+    ifvgBoxes.remove(last)
+    ifvgSideLabels.remove(last)
+
+// ══════════════════════════════════════
+// FIB
+// ══════════════════════════════════════
+var line  fibLine0 = na
+var line  fibLine236 = na
+var line  fibLine382 = na
+var line  fibLine5 = na
+var line  fibLine618 = na
+var line  fibLine786 = na
+var line  fibLine1 = na
+var label fibLbl0 = na
+var label fibLbl236 = na
+var label fibLbl382 = na
+var label fibLbl5 = na
+var label fibLbl618 = na
+var label fibLbl786 = na
+var label fibLbl1 = na
+var box   fibOTEBox = na
+
+color FIB_COLOR = isDark ? color.new(#9E9E9E, 50) : color.new(#757575, 50)
+color FIB_TEXT  = isDark ? color.new(#BDBDBD, 30) : color.new(#616161, 30)
+
+float fib0 = na
+float fib236 = na
+float fib382 = na
+float fib5 = na
+float fib618 = na
+float fib786 = na
+float fib1 = na
+
+if not na(trailHigh) and not na(trailLow) and trailHigh != trailLow
+    float fibRange = trailHigh - trailLow
+    fib0   := trailHigh
+    fib236 := trailHigh - fibRange * 0.236
+    fib382 := trailHigh - fibRange * 0.382
+    fib5   := trailHigh - fibRange * 0.5
+    fib618 := trailHigh - fibRange * 0.618
+    fib786 := trailHigh - fibRange * 0.786
+    fib1   := trailLow
+
+if showFibInput and barstate.islast and not na(trailHigh) and not na(trailLow) and trailHigh != trailLow
+    line.delete(fibLine0)
+    line.delete(fibLine236)
+    line.delete(fibLine382)
+    line.delete(fibLine5)
+    line.delete(fibLine618)
+    line.delete(fibLine786)
+    line.delete(fibLine1)
+    label.delete(fibLbl0)
+    label.delete(fibLbl236)
+    label.delete(fibLbl382)
+    label.delete(fibLbl5)
+    label.delete(fibLbl618)
+    label.delete(fibLbl786)
+    label.delete(fibLbl1)
+    box.delete(fibOTEBox)
+
+    int leftBar = math.min(nz(trailHighBar, bar_index - 50), nz(trailLowBar, bar_index - 50))
+    int rightBar = bar_index + 10
+
+    fibLine0   := line.new(leftBar, fib0, rightBar, fib0, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine236 := line.new(leftBar, fib236, rightBar, fib236, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine382 := line.new(leftBar, fib382, rightBar, fib382, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine5   := line.new(leftBar, fib5, rightBar, fib5, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine618 := line.new(leftBar, fib618, rightBar, fib618, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine786 := line.new(leftBar, fib786, rightBar, fib786, color = FIB_COLOR, style = line.style_dotted, width = 1)
+    fibLine1   := line.new(leftBar, fib1, rightBar, fib1, color = FIB_COLOR, style = line.style_dotted, width = 1)
+
+    fibLbl0   := label.new(rightBar, fib0, "0", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl236 := label.new(rightBar, fib236, "0.236", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl382 := label.new(rightBar, fib382, "0.382", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl5   := label.new(rightBar, fib5, "0.5", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl618 := label.new(rightBar, fib618, "0.618", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl786 := label.new(rightBar, fib786, "0.786", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+    fibLbl1   := label.new(rightBar, fib1, "1", color = color(na), textcolor = FIB_TEXT, style = label.style_label_left, size = size.tiny)
+
+    if showFibOTEInput
+        fibOTEBox := box.new(leftBar, fib5, rightBar, fib618, bgcolor = fibColorInput, border_color = color.new(#FFD600, 80), border_width = 0)
+
+bool discountZoneOk = not na(fib5) and close <= fib5
+bool premiumZoneOk  = not na(fib5) and close >= fib5
+
+// ══════════════════════════════════════
+// RSI
+// ══════════════════════════════════════
+float rsi = ta.rsi(close, rsi_len)
+
+bool rsiOversoldNow = rsi_enable and rsi < rsi_oversold
+bool rsiOverboughtNow = rsi_enable and rsi > rsi_overbought
+bool rawRsiBullReclaim = rsi_enable and ta.crossover(rsi, rsi_oversold)
+bool rawRsiBearReclaim = rsi_enable and ta.crossunder(rsi, rsi_overbought)
+
+bool rsiPL = rsi_enable ? not na(ta.pivotlow(rsi, rsi_div_left, rsi_div_right)) : false
+bool rsiPH = rsi_enable ? not na(ta.pivothigh(rsi, rsi_div_left, rsi_div_right)) : false
+
+float rsiPvLow = rsi[rsi_div_right]
+float pricePvLow = low[rsi_div_right]
+float prevRsiLow = ta.valuewhen(rsiPL, rsiPvLow, 1)
+float prevPriceLow = ta.valuewhen(rsiPL, pricePvLow, 1)
+bool rawBullDiv = rsi_enable and rsiPL and (pricePvLow < prevPriceLow) and (rsiPvLow > prevRsiLow)
+
+float rsiPvHigh = rsi[rsi_div_right]
+float pricePvHigh = high[rsi_div_right]
+float prevRsiHigh = ta.valuewhen(rsiPH, rsiPvHigh, 1)
+float prevPriceHigh = ta.valuewhen(rsiPH, pricePvHigh, 1)
+bool rawBearDiv = rsi_enable and rsiPH and (pricePvHigh > prevPriceHigh) and (rsiPvHigh < prevRsiHigh)
+
+plotshape(rsi_enable and rsi_showMarks ? (rsiOversoldNow ? low : na) : na, title = "RSI 超賣", style = shape.circle, location = location.belowbar, size = size.tiny, color = color.new(color.lime, 40), text = "冷")
+plotshape(rsi_enable and rsi_showMarks ? (rsiOverboughtNow ? high : na) : na, title = "RSI 超買", style = shape.circle, location = location.abovebar, size = size.tiny, color = color.new(color.red, 40), text = "熱")
+plotshape(rsi_enable and rsi_showMarks ? (rawBullDiv ? low[rsi_div_right] : na) : na, offset = -rsi_div_right, title = "牛背離", style = shape.labelup, location = location.absolute, force_overlay = true, color = color.new(color.lime, 0), text = "牛背離")
+plotshape(rsi_enable and rsi_showMarks ? (rawBearDiv ? high[rsi_div_right] : na) : na, offset = -rsi_div_right, title = "熊背離", style = shape.labeldown, location = location.absolute, force_overlay = true, color = color.new(color.red, 0), text = "熊背離")
+
+// ══════════════════════════════════════
+// KDJ
+// ══════════════════════════════════════
+float ll2 = ta.lowest(low, lenRSV)
+float hh2 = ta.highest(high, lenRSV)
+float rng2 = math.max(hh2 - ll2, syminfo.mintick)
+float rsv2 = (close - ll2) / rng2 * 100.0
+
+float k = ta.ema(rsv2, smoothK)
+float d = ta.ema(k, smoothD)
+float j = 3.0 * k - 2.0 * d
+
+bool kCrossUp = ta.crossover(k, d)
+bool kCrossDown = ta.crossunder(k, d)
+
+bool longKdjZone = k < kdjLongLevel and d < kdjLongLevel
+bool shortKdjZone = k > kdjShortLevel and d > kdjShortLevel
+bool longJTurn = (j - j[1]) > jSlopeMin and j > k and j > d
+bool shortJTurn = (j[1] - j) > jSlopeMin and j < k and j < d
+
+plotshape(showKdjCross ? (kCrossUp ? low : na) : na, title = "KDJ 金叉", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.tiny, text = "金")
+plotshape(showKdjCross ? (kCrossDown ? high : na) : na, title = "KDJ 死叉", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.tiny, text = "死")
+
+// ══════════════════════════════════════
+// ACTIVE POI & STATE MACHINE
+// ══════════════════════════════════════
+var int longState = STATE_IDLE
+var int shortState = STATE_IDLE
+
+var float activeBullPOITop = na
+var float activeBullPOIBot = na
+var string activeBullPOISource = ""
+var int activeBullPOIBar = na
+
+var float activeBearPOITop = na
+var float activeBearPOIBot = na
+var string activeBearPOISource = ""
+var int activeBearPOIBar = na
+
+var int longArmedBar = na
+var int shortArmedBar = na
+var int longConfirmedBar = na
+var int shortConfirmedBar = na
+var int longPoiEnterBar = na
+var int shortPoiEnterBar = na
+var bool longFirstCrossTaken = false
+var bool shortFirstCrossTaken = false
+
+var bool bullSweepSeen = false
+var bool bearSweepSeen = false
+
+bool bullishBias = swTrend == BULL and lastSwingBreakDir == BULL
+bool bearishBias = swTrend == BEAR and lastSwingBreakDir == BEAR
+
+bool longHTFOk = not requireHTFAlign or htfBull
+bool shortHTFOk = not requireHTFAlign or htfBear
+
+if swBullBreak
+    bool obUntested = not na(newBullBreakOBTop)
+    bool fvgUntested = not na(newBullBreakFVGTop)
+    bool obInValue = not na(newBullBreakOBTop) ? newBullBreakOBTop <= fib5 : false
+    bool fvgInValue = not na(newBullBreakFVGTop) ? newBullBreakFVGTop <= fib5 : false
+    int obScore = scorePoi(newBullBreakOBDisp, obUntested, obInValue, false)
+    int fvgScore = scorePoi(newBullBreakFVGDisp, fvgUntested, fvgInValue, false)
+
+    if obScore >= fvgScore and not na(newBullBreakOBTop)
+        activeBullPOITop := newBullBreakOBTop
+        activeBullPOIBot := newBullBreakOBBot
+        activeBullPOISource := "Bull OB"
+        activeBullPOIBar := bar_index
+    else if not na(newBullBreakFVGTop)
+        activeBullPOITop := newBullBreakFVGTop
+        activeBullPOIBot := newBullBreakFVGBot
+        activeBullPOISource := "Bull FVG"
+        activeBullPOIBar := bar_index
+    else
+        activeBullPOITop := na
+        activeBullPOIBot := na
+        activeBullPOISource := ""
+        activeBullPOIBar := na
+
+    longState := na(activeBullPOITop) ? STATE_IDLE : STATE_POI_LOCKED
+    longArmedBar := na
+    longConfirmedBar := na
+    longPoiEnterBar := na
+    longFirstCrossTaken := false
+    bullSweepSeen := false
+
+if swBearBreak
+    bool obUntestedS = not na(newBearBreakOBTop)
+    bool fvgUntestedS = not na(newBearBreakFVGTop)
+    bool obInValueS = not na(newBearBreakOBTop) ? newBearBreakOBBot >= fib5 : false
+    bool fvgInValueS = not na(newBearBreakFVGTop) ? newBearBreakFVGBot >= fib5 : false
+    int obScoreS = scorePoi(newBearBreakOBDisp, obUntestedS, obInValueS, false)
+    int fvgScoreS = scorePoi(newBearBreakFVGDisp, fvgUntestedS, fvgInValueS, false)
+
+    if obScoreS >= fvgScoreS and not na(newBearBreakOBTop)
+        activeBearPOITop := newBearBreakOBTop
+        activeBearPOIBot := newBearBreakOBBot
+        activeBearPOISource := "Bear OB"
+        activeBearPOIBar := bar_index
+    else if not na(newBearBreakFVGTop)
+        activeBearPOITop := newBearBreakFVGTop
+        activeBearPOIBot := newBearBreakFVGBot
+        activeBearPOISource := "Bear FVG"
+        activeBearPOIBar := bar_index
+    else
+        activeBearPOITop := na
+        activeBearPOIBot := na
+        activeBearPOISource := ""
+        activeBearPOIBar := na
+
+    shortState := na(activeBearPOITop) ? STATE_IDLE : STATE_POI_LOCKED
+    shortArmedBar := na
+    shortConfirmedBar := na
+    shortPoiEnterBar := na
+    shortFirstCrossTaken := false
+    bearSweepSeen := false
+
+bool priceInActiveBullPOI = inZone(activeBullPOITop, activeBullPOIBot)
+bool priceInActiveBearPOI = inZone(activeBearPOITop, activeBearPOIBot)
+bool priceNearActiveBullPOI = nearZone(activeBullPOITop, activeBullPOIBot, atrVal * poiNearATR)
+bool priceNearActiveBearPOI = nearZone(activeBearPOITop, activeBearPOIBot, atrVal * poiNearATR)
+
+bool bullSweepNow = not na(activeBullPOIBot) and low < activeBullPOIBot and close > activeBullPOIBot
+bool bearSweepNow = not na(activeBearPOITop) and high > activeBearPOITop and close < activeBearPOITop
+
+if bullSweepNow
+    bullSweepSeen := true
+if bearSweepNow
+    bearSweepSeen := true
+
+if longState == STATE_POI_LOCKED
+    bool expireLockL = not na(activeBullPOIBar) and bar_index - activeBullPOIBar > setupExpireBars
+    if expireLockL or not bullishBias
+        longState := STATE_IDLE
+    else
+        bool internalOkL = intTrend != BEAR
+        bool valueOkL = discountZoneOk
+        bool poiOkL = priceInActiveBullPOI
+        bool sweepOkL = not requireSweep or bullSweepSeen or bullSweepNow
+        if internalOkL and valueOkL and poiOkL and sweepOkL and longHTFOk
+            longState := STATE_ARMED
+            longArmedBar := bar_index
+            longPoiEnterBar := bar_index
+            longConfirmedBar := na
+            longFirstCrossTaken := false
+
+if shortState == STATE_POI_LOCKED
+    bool expireLockS = not na(activeBearPOIBar) and bar_index - activeBearPOIBar > setupExpireBars
+    if expireLockS or not bearishBias
+        shortState := STATE_IDLE
+    else
+        bool internalOkS = intTrend != BULL
+        bool valueOkS = premiumZoneOk
+        bool poiOkS = priceInActiveBearPOI
+        bool sweepOkS = not requireSweep or bearSweepSeen or bearSweepNow
+        if internalOkS and valueOkS and poiOkS and sweepOkS and shortHTFOk
+            shortState := STATE_ARMED
+            shortArmedBar := bar_index
+            shortPoiEnterBar := bar_index
+            shortConfirmedBar := na
+            shortFirstCrossTaken := false
+
+if longState == STATE_ARMED
+    bool expireArmedL = not na(longArmedBar) and bar_index - longArmedBar > armedExpireBars
+    bool leavePoiL = not priceInActiveBullPOI
+    if expireArmedL or leavePoiL or not bullishBias
+        longState := STATE_IDLE
+        longArmedBar := na
+        longConfirmedBar := na
+        longPoiEnterBar := na
+        longFirstCrossTaken := false
+
+if shortState == STATE_ARMED
+    bool expireArmedS = not na(shortArmedBar) and bar_index - shortArmedBar > armedExpireBars
+    bool leavePoiS = not priceInActiveBearPOI
+    if expireArmedS or leavePoiS or not bearishBias
+        shortState := STATE_IDLE
+        shortArmedBar := na
+        shortConfirmedBar := na
+        shortPoiEnterBar := na
+        shortFirstCrossTaken := false
+
+bool longRsiEvent = longState == STATE_ARMED and not na(longPoiEnterBar) and bar_index >= longPoiEnterBar and priceInActiveBullPOI and (rawRsiBullReclaim or rawBullDiv)
+bool shortRsiEvent = shortState == STATE_ARMED and not na(shortPoiEnterBar) and bar_index >= shortPoiEnterBar and priceInActiveBearPOI and (rawRsiBearReclaim or rawBearDiv)
+
+if longState == STATE_ARMED and longRsiEvent
+    longState := STATE_RSI_CONFIRMED
+    longConfirmedBar := bar_index
+    longFirstCrossTaken := false
+
+if shortState == STATE_ARMED and shortRsiEvent
+    shortState := STATE_RSI_CONFIRMED
+    shortConfirmedBar := bar_index
+    shortFirstCrossTaken := false
+
+if longState == STATE_RSI_CONFIRMED
+    bool expireConfL = not na(longConfirmedBar) and bar_index - longConfirmedBar > confirmedExpireBars
+    bool leavePoiNearL = requirePriceStillNearPOI ? not priceNearActiveBullPOI : false
+    if expireConfL or leavePoiNearL or not bullishBias
+        longState := STATE_IDLE
+        longArmedBar := na
+        longConfirmedBar := na
+        longPoiEnterBar := na
+        longFirstCrossTaken := false
+
+if shortState == STATE_RSI_CONFIRMED
+    bool expireConfS = not na(shortConfirmedBar) and bar_index - shortConfirmedBar > confirmedExpireBars
+    bool leavePoiNearS = requirePriceStillNearPOI ? not priceNearActiveBearPOI : false
+    if expireConfS or leavePoiNearS or not bearishBias
+        shortState := STATE_IDLE
+        shortArmedBar := na
+        shortConfirmedBar := na
+        shortPoiEnterBar := na
+        shortFirstCrossTaken := false
+
+bool longTrigger = false
+bool shortTrigger = false
+
+if longState == STATE_RSI_CONFIRMED and not longFirstCrossTaken and kCrossUp
+    longFirstCrossTaken := true
+    bool passLong = longKdjZone and longJTurn and volConfirmOk and (requirePriceStillNearPOI ? priceNearActiveBullPOI : true)
+    if passLong
+        longTrigger := true
+    else
+        longState := STATE_IDLE
+        longArmedBar := na
+        longConfirmedBar := na
+        longPoiEnterBar := na
+
+if shortState == STATE_RSI_CONFIRMED and not shortFirstCrossTaken and kCrossDown
+    shortFirstCrossTaken := true
+    bool passShort = shortKdjZone and shortJTurn and volConfirmOk and (requirePriceStillNearPOI ? priceNearActiveBearPOI : true)
+    if passShort
+        shortTrigger := true
+    else
+        shortState := STATE_IDLE
+        shortArmedBar := na
+        shortConfirmedBar := na
+        shortPoiEnterBar := na
+
+plotshape(showTradeMarks and longState == STATE_ARMED ? low : na, title = "Long Armed", style = shape.square, location = location.belowbar, color = color.new(color.aqua, 0), size = size.tiny, text = "L-A")
+plotshape(showTradeMarks and longState == STATE_RSI_CONFIRMED ? low : na, title = "Long Confirmed", style = shape.square, location = location.belowbar, color = color.new(color.lime, 0), size = size.tiny, text = "L-C")
+plotshape(showTradeMarks and shortState == STATE_ARMED ? high : na, title = "Short Armed", style = shape.square, location = location.abovebar, color = color.new(color.orange, 0), size = size.tiny, text = "S-A")
+plotshape(showTradeMarks and shortState == STATE_RSI_CONFIRMED ? high : na, title = "Short Confirmed", style = shape.square, location = location.abovebar, color = color.new(color.red, 0), size = size.tiny, text = "S-C")
+
+plotshape(showTradeMarks and longTrigger ? low : na, title = "Long Trigger", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.small, text = "Long")
+plotshape(showTradeMarks and shortTrigger ? high : na, title = "Short Trigger", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.small, text = "Short")
+
+// ══════════════════════════════════════
+// ENTRY / EXIT
+// ══════════════════════════════════════
+var float activeLongSL = na
+var float activeLongTP1 = na
+var float activeLongTP2 = na
+var float activeShortSL = na
+var float activeShortTP1 = na
+var float activeShortTP2 = na
+var int entryTimeMs = na
+var bool tp1Filled = false      // 勝率優化：標記 TP1 是否已部分成交
+
+if strategy.position_size == 0 and longTrigger and not na(activeBullPOIBot)
+    strategy.entry("LE", strategy.long, qty = qtyFixed)
+    longState := STATE_IDLE
+    longArmedBar := na
+    longConfirmedBar := na
+    longPoiEnterBar := na
+    longFirstCrossTaken := false
+
+if strategy.position_size == 0 and shortTrigger and not na(activeBearPOITop)
+    strategy.entry("SE", strategy.short, qty = qtyFixed)
+    shortState := STATE_IDLE
+    shortArmedBar := na
+    shortConfirmedBar := na
+    shortPoiEnterBar := na
+    shortFirstCrossTaken := false
+
+bool justEntered = strategy.position_size != 0 and strategy.position_size[1] == 0
+bool justExited = strategy.position_size == 0 and strategy.position_size[1] != 0
+
+// 勝率優化：偵測 TP1 部分成交（持倉縮小但尚未歸零）
+bool posReduced = strategy.position_size != 0 and strategy.position_size[1] != 0 and math.abs(strategy.position_size) < math.abs(strategy.position_size[1])
+if posReduced
+    tp1Filled := true
+
+if justEntered
+    entryTimeMs := time
+    tp1Filled := false
+
+    if strategy.position_size > 0
+        float longEntry = strategy.position_avg_price
+        float longSL = activeBullPOIBot - atrVal * slBufferATR
+        float riskL = math.max(longEntry - longSL, syminfo.mintick)
+        float tp1CandidateL = not na(swHighLevel) and swHighLevel > longEntry ? swHighLevel : longEntry + riskL * fallbackRR1
+        float tp2CandidateL = not na(fib0) and fib0 > tp1CandidateL ? fib0 : longEntry + riskL * fallbackRR2
+
+        activeLongSL := longSL
+        activeLongTP1 := tp1CandidateL
+        activeLongTP2 := tp2CandidateL
+
+    if strategy.position_size < 0
+        float shortEntry = strategy.position_avg_price
+        float shortSL = activeBearPOITop + atrVal * slBufferATR
+        float riskS = math.max(shortSL - shortEntry, syminfo.mintick)
+        float tp1CandidateS = not na(swLowLevel) and swLowLevel < shortEntry ? swLowLevel : shortEntry - riskS * fallbackRR1
+        float tp2CandidateS = not na(fib1) and fib1 < tp1CandidateS ? fib1 : shortEntry - riskS * fallbackRR2
+
+        activeShortSL := shortSL
+        activeShortTP1 := tp1CandidateS
+        activeShortTP2 := tp2CandidateS
+
+if justExited
+    entryTimeMs := na
+    tp1Filled := false
+    activeLongSL := na
+    activeLongTP1 := na
+    activeLongTP2 := na
+    activeShortSL := na
+    activeShortTP1 := na
+    activeShortTP2 := na
+
+// 勝率優化：TP1 命中後，剩餘倉位停損移到保本價（往獲利方向偏移一個小緩衝以鎖微利）
+float longStopEff = (useBreakeven and tp1Filled and strategy.position_size > 0) ? math.max(activeLongSL, strategy.position_avg_price + atrVal * beBufferATR) : activeLongSL
+float shortStopEff = (useBreakeven and tp1Filled and strategy.position_size < 0) ? math.min(activeShortSL, strategy.position_avg_price - atrVal * beBufferATR) : activeShortSL
+
+if strategy.position_size > 0
+    if useTP1
+        strategy.exit("L-TP1", from_entry = "LE", stop = longStopEff, limit = activeLongTP1, qty_percent = tp1QtyPercent)
+    if useTP2
+        strategy.exit("L-TP2", from_entry = "LE", stop = longStopEff, limit = activeLongTP2, qty_percent = 100)
+
+if strategy.position_size < 0
+    if useTP1
+        strategy.exit("S-TP1", from_entry = "SE", stop = shortStopEff, limit = activeShortTP1, qty_percent = tp1QtyPercent)
+    if useTP2
+        strategy.exit("S-TP2", from_entry = "SE", stop = shortStopEff, limit = activeShortTP2, qty_percent = 100)
+
+if useTimeStop and strategy.position_size != 0 and not na(entryTimeMs)
+    int holdMs = time - entryTimeMs
+    if holdMs >= maxHoldMin * 60 * 1000
+        if strategy.position_size > 0
+            strategy.close("LE", comment = "TimeStop")
+        if strategy.position_size < 0
+            strategy.close("SE", comment = "TimeStop")
+
+// ══════════════════════════════════════
+// BACKGROUND
+// ══════════════════════════════════════
+bgcolor(showBgInput ? (swTrend == BULL ? BULL_BG : swTrend == BEAR ? BEAR_BG : na) : na, title = "趨勢背景")
+
+// ══════════════════════════════════════
+// STRONG / WEAK HIGH-LOW
+// ══════════════════════════════════════
+var line  strongHighLine = na
+var line  strongLowLine  = na
+var label strongHighLbl  = na
+var label strongLowLbl   = na
+
+if showStrongWeakInput and barstate.islast and not na(trailHigh) and not na(trailLow)
+    int rightBar = bar_index + 20
+
+    line.delete(strongHighLine)
+    line.delete(strongLowLine)
+    label.delete(strongHighLbl)
+    label.delete(strongLowLbl)
+
+    strongHighLine := line.new(nz(trailHighBar, bar_index), trailHigh, rightBar, trailHigh, color = bearColorInput, style = line.style_dashed, width = 1)
+    strongLowLine := line.new(nz(trailLowBar, bar_index), trailLow, rightBar, trailLow, color = bullColorInput, style = line.style_dashed, width = 1)
+
+    string hiLabel = swTrend == BEAR ? "強高點" : "弱高點"
+    string loLabel = swTrend == BULL ? "強低點" : "弱低點"
+
+    strongHighLbl := label.new(rightBar, trailHigh, hiLabel, color = color(na), textcolor = bearColorInput, style = label.style_label_left, size = size.small)
+    strongLowLbl := label.new(rightBar, trailLow, loLabel, color = color(na), textcolor = bullColorInput, style = label.style_label_left, size = size.small)
+
+// ══════════════════════════════════════
+// DASHBOARD
+// ══════════════════════════════════════
+var table dashTable = table.new(getDashPos(dashPosStr), 2, 18, TABLE_BG, TABLE_BORDER, 1, TABLE_BORDER, 1)
+
+if showDashInput and barstate.islast
+    table.cell(dashTable, 0, 0, "WillyAlgoTrader 智慧資金引擎", text_color = HEADER_TEXT, bgcolor = HEADER_BG, text_size = size.small, text_halign = text.align_center)
+    table.merge_cells(dashTable, 0, 0, 1, 0)
+
+    table.cell(dashTable, 0, 1, "波段趨勢", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 1, swTrend == BULL ? "多頭" : swTrend == BEAR ? "空頭" : "無", text_color = swTrend == BULL ? bullColorInput : swTrend == BEAR ? bearColorInput : TEXT_MUTED, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 2, "內部趨勢", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 2, intTrend == BULL ? "多頭" : intTrend == BEAR ? "空頭" : "無", text_color = intTrend == BULL ? bullColorInput : intTrend == BEAR ? bearColorInput : TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 3, "Active Bull POI", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 3, activeBullPOISource == "" ? "無" : activeBullPOISource, text_color = TEXT_COLOR, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 4, "Active Bear POI", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 4, activeBearPOISource == "" ? "無" : activeBearPOISource, text_color = TEXT_COLOR, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 5, "Bull 在區內", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 5, priceInActiveBullPOI ? "是" : "否", text_color = priceInActiveBullPOI ? bullColorInput : bearColorInput, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 6, "Bear 在區內", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 6, priceInActiveBearPOI ? "是" : "否", text_color = priceInActiveBearPOI ? bearColorInput : bullColorInput, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 7, "Discount", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 7, discountZoneOk ? "是" : "否", text_color = discountZoneOk ? bullColorInput : bearColorInput, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 8, "Premium", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 8, premiumZoneOk ? "是" : "否", text_color = premiumZoneOk ? bearColorInput : bullColorInput, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 9, "Bull Sweep", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 9, bullSweepSeen ? "已見" : "未見", text_color = bullSweepSeen ? bullColorInput : TEXT_MUTED, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 10, "Bear Sweep", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 10, bearSweepSeen ? "已見" : "未見", text_color = bearSweepSeen ? bearColorInput : TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 11, "Long RSI事件", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 11, longRsiEvent ? "成立" : "未成立", text_color = longRsiEvent ? bullColorInput : bearColorInput, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 12, "Short RSI事件", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 12, shortRsiEvent ? "成立" : "未成立", text_color = shortRsiEvent ? bearColorInput : bullColorInput, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 13, "Long KDJ區", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 13, longKdjZone ? "是" : "否", text_color = longKdjZone ? bullColorInput : bearColorInput, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 14, "Short KDJ區", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    table.cell(dashTable, 1, 14, shortKdjZone ? "是" : "否", text_color = shortKdjZone ? bearColorInput : bullColorInput, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 15, "量能確認", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 15, volConfirmOk ? "通過" : "未通過", text_color = volConfirmOk ? bullColorInput : bearColorInput, bgcolor = TABLE_BG)
+
+    table.cell(dashTable, 0, 16, "Long/Short 狀態", text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT)
+    string stateTextL = longState == STATE_IDLE ? "L:Idle" : longState == STATE_POI_LOCKED ? "L:Locked" : longState == STATE_ARMED ? "L:Armed" : "L:Confirmed"
+    string stateTextS = shortState == STATE_IDLE ? "S:Idle" : shortState == STATE_POI_LOCKED ? "S:Locked" : shortState == STATE_ARMED ? "S:Armed" : "S:Confirmed"
+    table.cell(dashTable, 1, 16, stateTextL + " | " + stateTextS, text_color = TEXT_COLOR, bgcolor = TABLE_ROW_ALT)
+
+    table.cell(dashTable, 0, 17, "保本狀態", text_color = TEXT_MUTED, bgcolor = TABLE_BG)
+    table.cell(dashTable, 1, 17, strategy.position_size == 0 ? "無持倉" : (tp1Filled and useBreakeven ? "已保本" : "風險中"), text_color = (tp1Filled and useBreakeven) ? bullColorInput : TEXT_COLOR, bgcolor = TABLE_BG)
+
+// ══════════════════════════════════════
+// WATERMARK
+// ══════════════════════════════════════
+if barstate.islast and showWatermarkInput
+    var wmTable = table.new(position.bottom_center, 1, 1, color.new(color.black, 100), color.new(color.black, 100), 0, color.new(color.black, 100), 0)
+    table.cell(wmTable, 0, 0, "WillyAlgoTrader", text_color = WM_COLOR, text_size = size.normal, text_halign = text.align_center, bgcolor = color.new(color.black, 100))
+
+// ══════════════════════════════════════
+// ALERTS
+// ══════════════════════════════════════
+string bosMsg = webhookInput ? '{"event":"bos","ticker":"' + syminfo.tickerid + '","direction":"' + (swBullBreak ? "bull" : "bear") + '","price":' + str.tostring(close) + '}' : (swBullBreak ? "🟢" : "🔴") + " BOS | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick)
+string chochMsg = webhookInput ? '{"event":"choch","ticker":"' + syminfo.tickerid + '","direction":"' + (swBullBreak ? "bull" : "bear") + '","price":' + str.tostring(close) + '}' : (swBullBreak ? "🟢" : "🔴") + " CHoCH | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick)
+
+if swBullBreak and swBullType == "BOS"
+    alert(bosMsg, alert.freq_once_per_bar_close)
+if swBearBreak and swBearType == "BOS"
+    alert(bosMsg, alert.freq_once_per_bar_close)
+if swBullBreak and swBullType == "CHoCH"
+    alert(chochMsg, alert.freq_once_per_bar_close)
+if swBearBreak and swBearType == "CHoCH"
+    alert(chochMsg, alert.freq_once_per_bar_close)
+
+alertcondition(longTrigger, "Long Setup Trigger", "SME Long Trigger")
+alertcondition(shortTrigger, "Short Setup Trigger", "SME Short Trigger")
+
+// ══════════════════════════════════════
+// CLEANUP
+// ══════════════════════════════════════
+while array.size(label.all) > 450
+    label.delete(array.get(label.all, 0))
+
+while array.size(line.all) > 450
+    line.delete(array.get(line.all, 0))
+
+while array.size(box.all) > 450
+    box.delete(array.get(box.all, 0))
